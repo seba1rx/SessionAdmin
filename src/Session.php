@@ -164,32 +164,79 @@ abstract class Session{
     }
 
     /**
-     * Refreshes the session cookie lifetime and configures cookie parameters.
+     * Session id for which this instance already handled the refresh cookie during the
+     * current request. Prevents emitting a second Set-Cookie when the boot sequence
+     * runs more than once in a request (e.g. terminate() re-activates the session).
      *
-     * When the session is already active (e.g. called from createUserSession() after
-     * session_regenerate_id()), session_id() is used so the refreshed cookie carries
-     * the current — possibly regenerated — session ID. Using the old request cookie
-     * value ($_COOKIE) after regeneration would send a stale ID and cause the browser
-     * to revert to the old session on the next request.
+     * @var string|null
+     */
+    private ?string $refreshedSessionId = null;
+
+    /**
+     * Configures the session cookie parameters and, when the session is already
+     * active, refreshes the session cookie.
      *
      * session_set_cookie_params() is only effective before session_start(); calling it
      * on an already-active session has no effect, so it is guarded accordingly.
+     * The cookie refresh itself is delegated to refreshSessionCookie().
      *
      * @return void
      */
     protected function setSessionTime(): void
     {
-        if (session_status() === PHP_SESSION_ACTIVE) {
-            $this->setCookie($this->sessionName, session_id(), time() + $this->sessionLifetime, '/');
-        } elseif ($this->getCookie($this->sessionName) !== null) {
-            $this->setCookie($this->sessionName, (string) $this->getCookie($this->sessionName), time() + $this->sessionLifetime, '/');
-        }
-
         if (session_status() !== PHP_SESSION_ACTIVE) {
             $this->preparesDomainAndSecureVars();
             session_set_cookie_params($this->sessionLifetime, $this->path, $this->domain, $this->secure, true);
             ini_set('session.gc_maxlifetime', (string)$this->sessionLifetime);
+            return;
         }
+
+        $this->refreshSessionCookie();
+    }
+
+    /**
+     * Slides the session cookie expiration by queuing exactly one Set-Cookie per request.
+     *
+     * PHP (verified on 8.4) does not re-send the session cookie on session_start() when
+     * the browser already holds a valid id, so the expiration would never slide. This
+     * method sends that refresh itself, always with the same attributes PHP uses
+     * (session_get_cookie_params(): path, domain, secure, samesite) and forcing HttpOnly.
+     *
+     * No cookie is emitted when PHP already queued its own: whenever the active session
+     * id differs from the id the browser sent (new session, session_regenerate_id(), or an
+     * id rejected by session.use_strict_mode), PHP sends the cookie itself, and PHP also
+     * replaces any earlier Set-Cookie for the same session name.
+     *
+     * Must be called after session_start(); it is a no-op otherwise.
+     *
+     * @return void
+     */
+    protected function refreshSessionCookie(): void
+    {
+        if (session_status() !== PHP_SESSION_ACTIVE) {
+            return;
+        }
+
+        $id = session_id();
+        if ($id === '' || $id === false || $this->refreshedSessionId === $id) {
+            return;
+        }
+
+        $this->refreshedSessionId = $id;
+
+        if ($this->getCookie($this->sessionName) !== $id) {
+            return; // PHP already sends the cookie for this id
+        }
+
+        $params = session_get_cookie_params();
+        $this->setCookie($this->sessionName, $id, [
+            'expires'  => time() + $this->sessionLifetime,
+            'path'     => $params['path'],
+            'domain'   => $params['domain'],
+            'secure'   => $params['secure'],
+            'httponly' => true,
+            'samesite' => $params['samesite'] ?? '',
+        ]);
     }
 
     /**
@@ -466,7 +513,9 @@ abstract class Session{
      *
      * @param string $name
      * @param string $value
-     * @param int|string|array $expiresOrOptions
+     * @param int|string|array $expiresOrOptions Expiry timestamp, or an options array
+     *        (expires, path, domain, secure, httponly, samesite). With an array the
+     *        remaining parameters are ignored, as in PHP's setcookie().
      * @param string $path
      * @param string $domain
      * @param bool   $secure
@@ -483,6 +532,10 @@ abstract class Session{
         bool $secure = false,
         bool $httponly = false
     ): bool {
+        if (is_array($expiresOrOptions)) {
+            return setcookie($name, $value, $expiresOrOptions);
+        }
+
         return setcookie(
             $name,
             $value,

@@ -11,7 +11,7 @@ composer require seba1rx/sessionadmin
 ## Features
 
 **Session security**
-- Named sessions with configurable cookie parameters
+- Named sessions with configurable cookie parameters; one `HttpOnly` (and `Secure` on HTTPS) session cookie per request
 - Hijacking detection: IP prefix + User-Agent fingerprint verified on every request
 - Proxy-aware IP detection (reads `X-Forwarded-For` and equivalent headers)
 - Session destruction when a request arrives after the configured lifetime
@@ -77,6 +77,23 @@ if (!empty($_SESSION['sessionadmin']['isUser'])) {
 | `setTabHandler(TabHandlerInterface $handler)` | Inject a tab handler (e.g. `seba1rx/tabmanager`); call before `activateSession()` |
 
 The full class is documented via docblocks — your IDE will surface every property and its purpose.
+
+### Session cookie
+
+Each request ends with **exactly one** session `Set-Cookie`, always `HttpOnly` (and `Secure` when
+the request is HTTPS), using the attributes of `session_get_cookie_params()` (`path`, `domain`,
+`secure`, `samesite`). PHP sends it when the id is new or regenerated (first visit, login, random
+regeneration); otherwise the library sends a single refresh cookie with identical attributes so the
+expiration slides by `$sessionLifetime`.
+
+Recommended `php.ini` hardening:
+
+```ini
+session.use_strict_mode = 1   ; reject ids the server did not issue (session fixation)
+session.cookie_samesite = Lax ; inherited by the session cookie
+```
+
+> Versions up to 3.0.0 re-sent the cookie without `HttpOnly`/`Secure`/`domain`. Upgrade to 3.0.1 — see [CHANGELOG.md](CHANGELOG.md).
 
 ### Session data written to `$_SESSION['sessionadmin']`
 
