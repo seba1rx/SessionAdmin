@@ -106,6 +106,7 @@ abstract class SessionAdmin extends Session implements SessionInterface
         if (session_status() !== PHP_SESSION_ACTIVE) {
             session_start();
         }
+        $this->refreshSessionCookie();
 
         if (!isset($_SESSION['sessionadmin'])) {
             $_SESSION['sessionadmin'] = [];

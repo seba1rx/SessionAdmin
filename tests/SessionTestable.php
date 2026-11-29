@@ -18,6 +18,12 @@ abstract class SessionTestable extends SessionAdmin
     /** Cookies intercepted by the setCookie override. */
     public array $cookies = [];
 
+    /** Every cookie the library asked to send, in order (one entry per setCookie() call). */
+    public array $emitted = [];
+
+    /** Cookies the "browser" sent with the request; read by getCookie(). */
+    public array $incoming = [];
+
     /** True whenever redirectToIndex() is called. */
     public bool $redirectCalled = false;
 
@@ -31,16 +37,22 @@ abstract class SessionTestable extends SessionAdmin
         bool $secure = false,
         bool $httponly = false
     ): bool {
-        $this->cookies[$name] = compact(
-            'name', 'value', 'expiresOrOptions', 'path', 'domain', 'secure', 'httponly'
-        );
+        if (is_array($expiresOrOptions)) {
+            // Options-array form: remaining positional arguments are ignored (as in setcookie()).
+            $entry = ['name' => $name, 'value' => $value] + $expiresOrOptions;
+            $entry['expiresOrOptions'] = $expiresOrOptions;
+        } else {
+            $entry = compact('name', 'value', 'expiresOrOptions', 'path', 'domain', 'secure', 'httponly');
+        }
+        $this->cookies[$name] = $entry;
+        $this->emitted[] = $entry;
         return true;
     }
 
-    /** Reads from the in-memory cookie store instead of $_COOKIE. */
+    /** Reads request cookies from the in-memory store instead of $_COOKIE. */
     protected function getCookie(string $name, mixed $default = null): mixed
     {
-        return $this->cookies[$name]['value'] ?? $default;
+        return $this->incoming[$name] ?? $this->cookies[$name]['value'] ?? $default;
     }
 
     /** Prevents exit() from killing the test process on redirects. */
@@ -69,6 +81,11 @@ abstract class SessionTestable extends SessionAdmin
     public function callSetSessionTime(): void
     {
         $this->setSessionTime();
+    }
+
+    public function callRefreshSessionCookie(): void
+    {
+        $this->refreshSessionCookie();
     }
 
     public function callSetSessionTimeStamps(): void

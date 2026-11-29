@@ -222,13 +222,11 @@ class SessionAdminTest extends TestCase
         $this->assertSame('us', $_SESSION['region']);
     }
 
-    public function testCreateUserSessionCookieUsesRegeneratedSessionId(): void
+    public function testCreateUserSessionDoesNotEmitManualCookieAfterRegeneration(): void
     {
-        // Regression test: after createUserSession() calls session_regenerate_id(),
-        // the setSessionTime() call must write the NEW session ID to the cookie,
-        // not the old request-cookie value. Writing the old ID would cause the
-        // browser to override PHP's Set-Cookie from session_regenerate_id() and
-        // revert to the old (guest) session on the next request.
+        // Regression: after session_regenerate_id() PHP already sends the Set-Cookie for the
+        // NEW id. The library must not queue a second one (the old code sent one without
+        // HttpOnly/Secure/domain). Cookie behaviour is covered in depth by SessionCookieTest.
         $admin = $this->getSessionAdminConcrete();
         $admin->activateSession();
         $admin->createUserSession(42);
@@ -236,8 +234,7 @@ class SessionAdminTest extends TestCase
         $rc          = new \ReflectionClass($admin);
         $sessionName = $rc->getProperty('sessionName')->getValue($admin);
 
-        $this->assertArrayHasKey($sessionName, $admin->cookies);
-        $this->assertSame(session_id(), $admin->cookies[$sessionName]['value']);
+        $this->assertArrayNotHasKey($sessionName, $admin->cookies);
     }
 
     public function testCreateUserSessionSetsExpectedData(): void
