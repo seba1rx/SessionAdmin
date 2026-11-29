@@ -392,6 +392,8 @@ composer test
 
 Cookie behaviour is covered by `tests/SessionCookieTest.php` (unit) and `tests/Integration/CookieIntegrationTest.php` (`php -S` + curl, group `integration`: `phpunit --group integration`).
 
+**Limitation of the unit tests:** `setCookie()` is overridden, so unit tests only see the cookies the *library* asks to send — never PHP's own `Set-Cookie` (sent on a new, regenerated or strict-mode-rejected id), and not the way PHP replaces an earlier `Set-Cookie` of the same name. For example, after `createUserSession()` on a request that arrived with a cookie, `$session->emitted` still holds the refresh cookie with the old id; on the wire PHP's cookie for the new id replaces it. Assert the "exactly one `Set-Cookie`" guarantee only in the integration test (real `php -S` + curl); unit tests can only assert what the library itself emits. `Secure` is also covered only at unit level, since `php -S` does not serve HTTPS.
+
 Tests use a concrete subclass of `SessionAdmin` with overrides for `setCookie()`, `getCookie()`, and `redirectToIndex()` so no real HTTP headers or exits occur. PHPUnit stubs/mocks are used for `TabHandlerInterface` — no concrete `TabManager` dependency in tests.
 
 ```php
