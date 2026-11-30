@@ -143,6 +143,16 @@ abstract class SessionTestable extends SessionAdmin
         $this->regenerateSession();
     }
 
+    public function callReplaceSessionId(): void
+    {
+        $this->replaceSessionId();
+    }
+
+    public function callFollowRotatedSession(): void
+    {
+        $this->followRotatedSession();
+    }
+
     public function callShouldRandomlyRegenerate(): bool
     {
         return $this->shouldRandomlyRegenerate();

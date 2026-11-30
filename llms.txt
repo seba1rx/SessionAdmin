@@ -12,19 +12,19 @@ Every PHP entry point (page or AJAX endpoint)
         ├─ sends ONE HttpOnly refresh cookie (unless PHP already sends its own)
         ├─ checks lifetime → destroys if expired
         ├─ checks IP prefix + User-Agent → destroys if mismatch
-        ├─ randomly regenerates session ID (~3% of requests)
+        ├─ rotates the session ID at random only if $rotationChance > 0 (off by default)
         ├─ checks URL authorization (MPA only)
         └─ prunes inactive tabs (if tab handler set + autoCleanupTabs > 0)
 
 On login:
   └─ $session->createUserSession($userId)
-        ├─ marks $_SESSION['sessionadmin']['isUser'] = true
-        └─ regenerates session ID (session fixation prevention)
+        ├─ replaces the session ID and DELETES the old session (session fixation prevention)
+        └─ only then marks $_SESSION['sessionadmin']['isUser'] = true  (throws if the id cannot be replaced)
 
 On logout:
   └─ $session->terminate()
         ├─ wipes $_SESSION
-        ├─ destroys and restarts session as guest
+        ├─ destroys and restarts session as guest with a NEW id (never the id the browser sent)
         └─ redirects to index.php (MPA only, when $terminateRedirects = true)
 ```
 
@@ -124,6 +124,8 @@ Set on the instance before calling `activateSession()`. Typically set in the con
 | `$terminateRedirects` | `bool` | `true` | Whether `terminate()` redirects to `index.php` (MPA only). |
 | `$keys` | `array` | `[]` | Key-value pairs pre-seeded into `$_SESSION` on first `activateSession()`. |
 | `$autoCleanupTabs` | `int` | `0` | Seconds threshold for auto-pruning inactive tabs. Requires `setTabHandler()`. `0` disables. |
+| `$rotationChance` | `int` | `0` | % (0–100) of authenticated requests whose session id is rotated at random. `0` = off. |
+| `$rotationGraceSeconds` | `int` | `30` | Seconds a rotated id keeps forwarding in-flight requests to its successor (data-less pointer; no new cookie is sent to its holder). `0` = delete the old session at once (parallel requests may log the user out). |
 
 ## SPA mode (default)
 
@@ -198,7 +200,7 @@ The handler is registered via `session_set_save_handler()` with shutdown auto-cl
 
 **Hijacking detection:** On every request, the package compares the stored IP prefix and User-Agent against the incoming request. If either changed, the session is destroyed and a new guest session starts. The number of IP octets compared is controlled by `$ipOctetsToCheck` (2–4). With `$proxyAwareIpDetection = true`, the IP is read from proxy headers; with `false`, only `REMOTE_ADDR` is used.
 
-**Session ID regeneration:** ID is always regenerated on login (`createUserSession()`). On subsequent requests, there is a ~3% chance of random regeneration to resist fixation and side-channel attacks.
+**Session ID lifecycle:** `createUserSession()` replaces the id first, deletes the old session at once and only then sets `isUser` (the pre-login id is never authenticated; throws `SessionAdminException` if the id cannot be replaced). `terminate()`, expiry and hijacking detection destroy the session and end the request as a guest with a new id, also when `session.use_strict_mode=0`. Random rotation is OFF by default (`$rotationChance = 0`); when enabled, the old id becomes a data-less pointer for `$rotationGraceSeconds` so parallel in-flight requests keep the user's session without learning the new id. Fixation fixes landed in 3.0.2; flush stored sessions when upgrading from ≤ 3.0.1.
 
 **Lifetime enforcement:** If `time_sinceLastRequest` exceeds `$sessionLifetime`, the session is destroyed and a guest session starts. The check happens on every `activateSession()` call.
 

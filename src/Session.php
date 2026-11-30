@@ -228,6 +228,19 @@ abstract class Session{
             return; // PHP already sends the cookie for this id
         }
 
+        $this->emitSessionCookie($id);
+    }
+
+    /**
+     * Queues the session cookie for the given id with the attributes PHP uses
+     * (session_get_cookie_params()) plus HttpOnly.
+     *
+     * @param string $id session id the cookie must carry
+     * @return void
+     */
+    protected function emitSessionCookie(string $id): void
+    {
+        $this->refreshedSessionId = $id;
         $params = session_get_cookie_params();
         $this->setCookie($this->sessionName, $id, [
             'expires'  => time() + $this->sessionLifetime,
@@ -412,29 +425,93 @@ abstract class Session{
     }
 
     /**
-     * Creates a fresh session Id to make it harder to hack
+     * Percentage (0–100) of authenticated requests whose session id is rotated at random.
+     *
+     * 0 (default) disables random rotation. The id is always replaced on login
+     * (createUserSession()), which is what prevents session fixation; random rotation only
+     * limits how long a stolen id stays useful and, in apps that fire parallel requests
+     * (SPAs), needs $rotationGraceSeconds > 0 so in-flight requests keep their session.
+     *
+     * @var int
+     */
+    protected int $rotationChance = 0;
+
+    /**
+     * Seconds an id replaced by random rotation keeps forwarding requests to its successor.
+     *
+     * Requests that were already in flight with the old cookie then still land in the
+     * user's session instead of ending as a guest (and overwriting the good cookie).
+     * The old id holds no session data, only the pointer, and it dies at logout. With 0
+     * the old session is deleted immediately and parallel requests carrying the old id can
+     * log the user out. Only used when $rotationChance > 0.
+     *
+     * @var int
+     */
+    protected int $rotationGraceSeconds = 30;
+
+    /**
+     * Rotates the session id of an established session (random rotation).
+     *
+     * The old id never keeps the user's data: with $rotationGraceSeconds = 0 it is deleted
+     * at once; otherwise it is overwritten with a stub that only points to the new id for
+     * that many seconds (see SessionAdmin::followRotatedSession()), so requests that were
+     * already in flight with the old cookie still land in the user's session.
      *
      * @return void
      */
     protected function regenerateSession(): void
     {
-        session_regenerate_id(false);
+        if ($this->rotationGraceSeconds <= 0) {
+            session_regenerate_id(true);
+            return;
+        }
 
-        $session_id = session_id();
+        $old = session_id();
+        session_regenerate_id(false);
+        $new = session_id();
         session_write_close();
 
-        session_id($session_id);
+        // overwrite the old session with a data-less pointer to the new id
+        session_id($old);
+        session_start();
+        $_SESSION = ['sessionadmin' => [
+            'rotatedTo'    => $new,
+            'rotatedUntil' => time() + $this->rotationGraceSeconds,
+        ]];
+        session_write_close();
+
+        session_id($new);
         session_start();
     }
 
     /**
-     * 3% chances of returning true on each request
+     * Gives the active session a new id and deletes the old session at once.
+     *
+     * Used on login: the id the visitor had before authenticating must not stay valid, not
+     * even for a grace period. The data of the current request ($_SESSION, e.g. a guest cart)
+     * moves to the new id.
+     *
+     * @return void
+     * @throws SessionAdminException when the id cannot be replaced (fail closed)
+     */
+    protected function replaceSessionId(): void
+    {
+        if (!session_regenerate_id(true)) {
+            throw new SessionAdminException(
+                'The session id could not be replaced (output already sent or no active session); refusing to authenticate an unrotated session'
+            );
+        }
+    }
+
+    /**
+     * Rolls the dice for a random id rotation: true with a probability of $rotationChance percent
+     * (never when it is 0, the default).
      *
      * @return bool
      */
     protected function shouldRandomlyRegenerate(): bool
     {
-        return rand(1, 100) <= 3;
+        return $this->rotationChance > 0 && rand(1, 100) <= $this->rotationChance;
     }
 
     /**

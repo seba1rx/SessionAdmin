@@ -4,6 +4,7 @@ namespace Seba1rx\SessionAdmin;
 
 use Seba1rx\SessionAdmin\Contracts\SessionInterface;
 use Seba1rx\SessionAdmin\Contracts\TabHandlerInterface;
+use Seba1rx\SessionAdmin\Exceptions\SessionAdminException;
 
 /**
  * Abstract public API layer for session management.
@@ -106,6 +107,7 @@ abstract class SessionAdmin extends Session implements SessionInterface
         if (session_status() !== PHP_SESSION_ACTIVE) {
             session_start();
         }
+        $this->followRotatedSession();
         $this->refreshSessionCookie();
 
         if (!isset($_SESSION['sessionadmin'])) {
@@ -147,19 +149,25 @@ abstract class SessionAdmin extends Session implements SessionInterface
     /**
      * Marks the current session as authenticated and stores the user identifier.
      *
-     * Regenerates the session ID to prevent session fixation attacks,
-     * then refreshes cookie lifetime and timestamps.
+     * Replaces the session ID FIRST (the old session is deleted at once, so the id the
+     * visitor had before logging in is never authenticated; guest data of this request
+     * moves to the new id) and only then marks the session as authenticated. Fails closed:
+     * if the id cannot be replaced an exception is thrown and nothing is authenticated.
+     * Then refreshes cookie lifetime and timestamps.
      *
      * @param mixed $id_user Any scalar identifier (int, string, etc.)
      * @return void
+     * @throws SessionAdminException when the id cannot be rotated; the session is then NOT authenticated
      */
     public function createUserSession(mixed $id_user): void
     {
+        // rotate FIRST: the pre-login id must never hold an authenticated session
+        $this->replaceSessionId();
+
         $_SESSION['sessionadmin']['isUser'] = true;
         $_SESSION['sessionadmin']['msg'] = 'you are a user';
         $_SESSION['sessionadmin']['id_user'] = $id_user;
 
-        $this->regenerateSession();
         $this->setSessionTime();
         $this->setSessionTimeStamps();
     }
@@ -194,7 +202,57 @@ abstract class SessionAdmin extends Session implements SessionInterface
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_destroy();
         }
+        // never resume the id the browser sent: after session_destroy() session_start() would
+        // read the request cookie again, which can be a different, still valid id
+        session_id(session_create_id());
         $this->activateSession();
+    }
+
+    /**
+     * Removes the session cookie PHP has queued in this response, keeping every other
+     * Set-Cookie header.
+     *
+     * @return void
+     */
+    protected function removeQueuedSessionCookie(): void
+    {
+        $queued = headers_list();
+        header_remove('Set-Cookie');
+        foreach ($queued as $header) {
+            if (stripos($header, 'Set-Cookie:') !== 0) {
+                continue;
+            }
+            if (!str_starts_with(ltrim(substr($header, 11)), $this->sessionName . '=')) {
+                header($header, false);
+            }
+        }
+    }
+
+    /**
+     * Follows a rotation stub: when the id the browser sent was replaced by a random
+     * rotation less than $rotationGraceSeconds ago, the request continues in the session
+     * it was rotated to and the cookie for that id is sent. An expired stub is destroyed.
+     *
+     * @return void
+     */
+    protected function followRotatedSession(): void
+    {
+        for ($hops = 0; $hops < 3; $hops++) {
+            $stub = $_SESSION['sessionadmin'] ?? null;
+            if (!is_array($stub) || !isset($stub['rotatedTo'])) {
+                return;
+            }
+            if (time() > (int) ($stub['rotatedUntil'] ?? 0)) {
+                $this->destroySession();
+                return;
+            }
+            session_write_close();
+            session_id((string) $stub['rotatedTo']);
+            session_start();
+            // The old id's holder must not learn the new id, but PHP queues the cookie of a
+            // preset id on session_start(): drop that header (and only that one).
+            $this->removeQueuedSessionCookie();
+        }
     }
 
     /**

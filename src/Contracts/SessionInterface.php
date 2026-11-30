@@ -32,11 +32,13 @@ interface SessionInterface
     /**
      * Marks the current session as authenticated and stores the user identifier.
      *
-     * Regenerates the session ID to prevent session fixation attacks, then
-     * refreshes the cookie lifetime and timestamps.
+     * Replaces the session ID (the old one is deleted at once) BEFORE marking the
+     * session as authenticated, to prevent session fixation, then refreshes the cookie
+     * lifetime and timestamps.
      *
      * @param mixed $id_user Any scalar identifier (int, string, UUID, etc.)
      * @return void
+     * @throws \Seba1rx\SessionAdmin\Exceptions\SessionAdminException when the id cannot be replaced; the session is then NOT authenticated
      */
     public function createUserSession(mixed $id_user): void;
 

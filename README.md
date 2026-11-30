@@ -15,7 +15,8 @@ composer require seba1rx/sessionadmin
 - Hijacking detection: IP prefix + User-Agent fingerprint verified on every request
 - Proxy-aware IP detection (reads `X-Forwarded-For` and equivalent headers)
 - Session destruction when a request arrives after the configured lifetime
-- Session ID regenerated on login and randomly (~3% of requests) to resist fixation
+- Session ID replaced on login (old session deleted, never authenticated) to prevent fixation; logout, expiry and hijacking detection always end with a new id
+- Optional random id rotation (`$rotationChance`, off by default) with a grace period for parallel requests
 
 **URL authorization (MPA)**
 - Define an `$allowedUrls` list; guests are redirected to `index.php` on any unlisted page
@@ -94,6 +95,29 @@ session.cookie_samesite = Lax ; inherited by the session cookie
 ```
 
 > Versions up to 3.0.0 re-sent the cookie without `HttpOnly`/`Secure`/`domain`. Upgrade to 3.0.1 — see [CHANGELOG.md](CHANGELOG.md).
+
+### Session id lifecycle
+
+| Event | What happens to the id |
+|---|---|
+| `createUserSession()` | The id is replaced **before** the session is marked authenticated and the old session is deleted at once. The pre-login id is never authenticated. Guest data of the same request moves to the new id. If the id cannot be replaced (e.g. output already sent) a `SessionAdminException` is thrown and nothing is authenticated. |
+| `terminate()`, expiry, hijacking detected | The session is destroyed and the request ends as a guest with a **new** id — also with `session.use_strict_mode=0`. The id the browser sent is not resumed. |
+| Random rotation | **Off by default.** Set `$rotationChance` (0–100, % of authenticated requests) in your constructor to enable it. |
+
+Random rotation and parallel requests: when an id is rotated, requests that were already in flight with the old cookie (typical in SPAs) would end as guests and could overwrite the good cookie. `$rotationGraceSeconds` (default `30`) keeps the old id as a data-less pointer to the new session for that long: such requests continue as the user, the holder of the old id is **not** given the new id, and `terminate()` kills the pointer's target. `0` deletes the old session at once (simplest, but parallel requests can log the user out). Only enable rotation if you accept a short window in which a stolen *old* id still works.
+
+```php
+class MySession extends SessionAdmin
+{
+    public function __construct()
+    {
+        $this->rotationChance       = 3;  // ~3% of authenticated requests rotate the id
+        $this->rotationGraceSeconds = 30; // in-flight requests with the old cookie keep working
+    }
+}
+```
+
+> **Upgrading from ≤ 3.0.1 (security fix in 3.0.2):** updating the code does not invalidate sessions that were already authenticated and may have been duplicated under older ids. Flush your session store on deploy so every user logs in again. See [CHANGELOG.md](CHANGELOG.md).
 
 ### Session data written to `$_SESSION['sessionadmin']`
 
