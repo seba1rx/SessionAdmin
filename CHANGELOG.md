@@ -1,5 +1,31 @@
 # Changelog
 
+## 3.0.3
+
+### Security
+
+- **A request queued on the session lock could stay authenticated after logout.** `terminate()` deleted the session record. With PHP's file handler, a request that was already waiting for the lock of that id woke up on the removed record, read the still-authenticated data and carried on as the user; if random rotation was enabled it also rotated, leaving an authenticated id alive after logout. Logout now buries the id: a tombstone (see below) is written under the id's own lock and read back, and only then is a new guest session started. If the store refuses the write the record is deleted, which is the most that store allows. Reproduced on 3.0.2 with the file handler, strict mode 0 and 1; earlier releases delete the record in the same way but were not run. Any handler that serialises requests on the session id is affected. Applications should update.
+
+### Fixed
+
+- **Cookie race at login.** A request that presents the id that login has just replaced (it was in flight, or queued on the lock) was answered with a session cookie that overwrote the new one in the browser, logging the user out. The replaced id now holds a tombstone and such a request is a guest without a session cookie.
+
+### Added
+
+- **Tombstones.** `replaceSessionId()` (login) now writes a record under the old id with only `sessionadmin.replacedUntil` (no user, no data, no pointer to the new id) using `session_regenerate_id(false)`, atomically under the old id's lock, instead of deleting it. `terminate()` does the same for the id being logged out. Expiry and hijacking detection still delete.
+- Protected members: `$replacedIdTtl` (default `60`), `tombstone()`, `sessionIsReplaced()`, `queuedSessionCookies()`, `detachSession()`, `buryAndRestart()`. `removeQueuedSessionCookie()` (since 3.0.2), `sessionIsReplaced()`, `detachSession()` and `queuedSessionCookies()` are extension points for code that reopens sessions on its own. No public or existing protected signature changed. Subclasses must not declare members with these names unless they intend to override them.
+- `followRotatedSession()` now checks for a tombstone before every hop and after the last one, so a rotation pointer that leads to a replaced id ends as a guest.
+
+### Changed
+
+- The old id of a login now contains the tombstone instead of being absent. The mark is removed from the data that moves to the new session, so a login made from a reopened tombstone does not produce a session that looks replaced.
+
+### Not covered (see README, "Tombstones")
+
+- Handlers without locking: a request that read the session before a login or logout and finishes after it writes its old data back over the tombstone (an authenticated session can come back after logout). This also happened with deletion.
+- Applications that release the session before the end of the request (`session_write_close()` early) need their own handling: 3.0.3 closes the races that happen on the session lock; it does not by itself fix a cookie queued early and sent after a later login. Do not treat 3.0.3 as the complete fix for such applications.
+- The tombstone lasts `min($replacedIdTtl, session.gc_maxlifetime)`. A request carrying the old id that reaches the server more than that long after the login gets a new guest cookie. If a response with the old id leaves the server before the login but the browser processes it after the login response, the old cookie wins.
+- The first request of a visitor without a cookie that is in flight during a login cannot be correlated with it. Two simultaneous logins with the same guest id leave two valid ids.
 ## 3.0.2
 
 ### Security

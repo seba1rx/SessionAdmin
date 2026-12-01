@@ -485,20 +485,96 @@ abstract class Session{
     }
 
     /**
-     * Gives the active session a new id and deletes the old session at once.
+     * Seconds a tombstone (the record an id replaced by login or buried by logout leaves behind)
+     * stays valid.
      *
-     * Used on login: the id the visitor had before authenticating must not stay valid, not
-     * even for a grace period. The data of the current request ($_SESSION, e.g. a guest cart)
-     * moves to the new id.
+     * While it is valid, a request that still presents that id is a guest and is NOT sent a
+     * session cookie (it would overwrite the good cookie in the browser). Once it expires the
+     * tombstone is destroyed and the visitor gets a fresh id with a cookie. The effective time is
+     * the lower of this value and the store's own expiry (session.gc_maxlifetime, which is
+     * $sessionLifetime here): a store that drops the record earlier simply behaves as it did before
+     * 3.0.3 for that id. 0 means the tombstone is born expired.
+     *
+     * @var int
+     */
+    protected int $replacedIdTtl = 60;
+
+    /**
+     * Builds the tombstone: the ONLY thing stored under a replaced id.
+     *
+     * It holds just the expiry mark: no user, no guest data, no pointer to the new id. A tombstone
+     * can therefore never authenticate anybody nor tell the holder of the old id where the session
+     * went.
+     *
+     * @return array{sessionadmin: array{replacedUntil: int}}
+     */
+    protected function tombstone(): array
+    {
+        return ['sessionadmin' => ['replacedUntil' => time() + $this->replacedIdTtl]];
+    }
+
+    /**
+     * Whether the session just opened is a tombstone: its id was replaced by login or buried by
+     * logout. Extension point: consumers that open sessions by themselves (e.g. a released
+     * session that is reopened with session_start()) must call it right after session_start()
+     * and treat a replaced session as a guest (see detachSession()).
+     *
+     * @return bool
+     */
+    protected function sessionIsReplaced(): bool
+    {
+        return isset($_SESSION['sessionadmin']['replacedUntil']);
+    }
+
+    /**
+     * The session Set-Cookie headers already queued in this response (raw header lines). Extension
+     * point for consumers that need to save and restore them around their own session_start().
+     *
+     * @return list<string>
+     */
+    protected function queuedSessionCookies(): array
+    {
+        return array_values(array_filter(
+            headers_list(),
+            fn (string $h): bool => stripos($h, 'Set-Cookie:') === 0
+                && str_starts_with(ltrim(substr($h, 11)), $this->sessionName . '=')
+        ));
+    }
+
+    /**
+     * Gives the active session a new id and leaves a tombstone under the old one.
+     *
+     * Used on login: the id the visitor had before authenticating must not stay valid. The data
+     * of the current request ($_SESSION, e.g. a guest cart) moves to the new id; the old id keeps
+     * only a tombstone. The tombstone is written by session_regenerate_id(false) under the old
+     * id's own lock, so no request can read the old id between "it has data" and "it is replaced"
+     * (a delete would let a request queued on the lock read the removed record and stay
+     * authenticated). The old id is never authenticated, not even for a moment.
+     *
+     * If the id cannot be replaced (output already sent, no active session, the store refuses the
+     * write) an exception is thrown and $_SESSION is left as it was: nothing gets authenticated.
      *
      * @return void
      * @throws SessionAdminException when the id cannot be replaced (fail closed)
      */
     protected function replaceSessionId(): void
     {
-        if (!session_regenerate_id(true)) {
+        $data = $_SESSION ?? [];
+        // a mark carried over would make the NEW session look replaced (e.g. a reopened tombstone)
+        if (isset($data['sessionadmin']) && is_array($data['sessionadmin'])) {
+            unset($data['sessionadmin']['replacedUntil']);
+        }
+
+        $_SESSION = $this->tombstone();
+        try {
+            $replaced = session_regenerate_id(false);
+        } finally {
+            $_SESSION = $data;
+        }
+
+        if (!$replaced) {
             throw new SessionAdminException(
-                'The session id could not be replaced (output already sent or no active session); refusing to authenticate an unrotated session'
+                'The session id could not be replaced (output already sent, no active session or the store refused the write); refusing to authenticate an unrotated session'
             );
         }
     }

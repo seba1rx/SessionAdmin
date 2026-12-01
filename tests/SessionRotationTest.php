@@ -45,6 +45,7 @@ class SessionRotationTest extends TestCase
             session_write_close();
         }
         ini_set('session.use_strict_mode', $this->savedStrict);
+        session_set_save_handler(new \SessionHandler(), true); // back to PHP's file handler
         parent::tearDown();
     }
 
@@ -140,7 +141,7 @@ class SessionRotationTest extends TestCase
 
     // ── login ───────────────────────────────────────────────────────────────
 
-    public function testLoginDeletesTheOldSessionAndAuthenticatesTheNewOne(): void
+    public function testLoginLeavesOnlyATombstoneUnderTheOldIdAndAuthenticatesTheNewOne(): void
     {
         $admin = $this->makeSession();
         $admin->activateSession();
@@ -149,7 +150,9 @@ class SessionRotationTest extends TestCase
         $new = $this->endRequest();
 
         $this->assertNotSame($old, $new);
-        $this->assertSame([], $this->peek($old), 'old id keeps nothing');
+        $this->assertSame(['sessionadmin'], array_keys($this->peek($old)), 'the old id holds the tombstone and nothing else');
+        $this->assertSame(['replacedUntil'], array_keys($this->peek($old)['sessionadmin']), 'only the expiry mark');
+        $this->assertIsInt($this->peek($old)['sessionadmin']['replacedUntil']);
         $this->assertTrue($this->peek($new)['sessionadmin']['isUser']);
     }
 
@@ -194,6 +197,178 @@ class SessionRotationTest extends TestCase
             restore_error_handler();
             $this->assertFalse($_SESSION['sessionadmin']['isUser'] ?? false, 'must not be authenticated');
         }
+    }
+
+    // ── tombstones (3.0.3) ──────────────────────────────────────────────────
+
+    public function testTombstoneMarkNeverReachesTheNewSession(): void
+    {
+        $admin = $this->makeSession();
+        $admin->activateSession();
+        // a consumer that reopened a tombstone and logs in from it: the mark must not travel on
+        $_SESSION['sessionadmin']['replacedUntil'] = time() + 60;
+        $admin->createUserSession(5);
+
+        $this->assertArrayNotHasKey('replacedUntil', $_SESSION['sessionadmin']);
+        $this->assertTrue($_SESSION['sessionadmin']['isUser']);
+        $this->assertFalse($admin->callSessionIsReplaced());
+    }
+
+    public function testTombstoneHasNoUserNoDataAndNoPointer(): void
+    {
+        $admin = $this->makeSession();
+        $admin->activateSession();
+        $old = session_id();
+        $_SESSION['cart'] = 'apple';
+        $admin->createUserSession(5);
+        $new = $this->endRequest();
+
+        $stub = $this->peek($old);
+        $this->assertSame(['sessionadmin' => ['replacedUntil' => $stub['sessionadmin']['replacedUntil'] ?? null]], $stub);
+        $this->assertEqualsWithDelta(time() + 60, $stub['sessionadmin']['replacedUntil'], 5);
+        $this->assertStringNotContainsString($new, serialize($stub), 'no pointer to the new id');
+    }
+
+    public function testTabHandlerDataTravelsToTheNewSession(): void
+    {
+        $admin = $this->makeSession();
+        $admin->activateSession();
+        $old = session_id();
+        $_SESSION['tabmanager'] = ['tabs' => ['t1' => ['cart' => 3]]];
+        $admin->createUserSession(5);
+        $new = $this->endRequest();
+
+        $this->assertSame(['tabs' => ['t1' => ['cart' => 3]]], $this->peek($new)['tabmanager']);
+        $this->assertArrayNotHasKey('tabmanager', $this->peek($old), 'the tombstone holds no tab data');
+    }
+
+    public function testReplacedIdTtlIsConfigurable(): void
+    {
+        $admin = new class extends SessionTestable {
+            public function __construct() { $this->sessionName = 'ROTATIONTEST'; $this->replacedIdTtl = 5; }
+        };
+        $admin->activateSession();
+        $old = session_id();
+        $admin->createUserSession(5);
+        $this->endRequest();
+
+        $this->assertEqualsWithDelta(time() + 5, $this->peek($old)['sessionadmin']['replacedUntil'], 2);
+    }
+
+    public function testRequestWithATombstoneIsAGuestWithoutCookie(): void
+    {
+        $guest = $this->makeSession();
+        $guest->activateSession();
+        $a = session_id();
+        $guest->createUserSession(5);
+        $this->endRequest();
+
+        $late = $this->makeSession(0, 30, $a);
+        $late->activateSession();
+
+        $this->assertFalse($_SESSION['sessionadmin']['isUser']);
+        $this->assertNotSame($a, session_id(), 'it continues under a fresh guest id');
+        $this->assertSame([], $late->emitted, 'no cookie for the holder of the replaced id');
+        $this->assertSame(['replacedUntil'], array_keys($this->peek($a)['sessionadmin']), 'the tombstone is left untouched');
+    }
+
+    public function testExpiredTombstoneIsDestroyedAndGetsANewIdWithCookie(): void
+    {
+        $guest = $this->makeSession();
+        $guest->activateSession();
+        $a = session_id();
+        $guest->createUserSession(5);
+        $this->endRequest();
+        session_id($a); session_start();
+        $_SESSION['sessionadmin']['replacedUntil'] = time() - 1;
+        session_write_close();
+
+        $late = $this->makeSession(0, 30, $a);
+        $late->activateSession();
+
+        $this->assertFalse($_SESSION['sessionadmin']['isUser']);
+        $this->assertNotSame($a, session_id());
+    }
+
+    public function testRotationPointerThatEndsInATombstoneEndsAsGuest(): void
+    {
+        // B -> C -> D -> E(tombstone): three jumps, and the tombstone is checked after the last one
+        $ids = [bin2hex(random_bytes(8)), bin2hex(random_bytes(8)), bin2hex(random_bytes(8)), bin2hex(random_bytes(8))];
+        foreach ([0, 1, 2] as $i) {
+            session_id($ids[$i]); session_start();
+            $_SESSION = ['sessionadmin' => ['rotatedTo' => $ids[$i + 1], 'rotatedUntil' => time() + 30]];
+            session_write_close();
+        }
+        session_id($ids[3]); session_start();
+        $_SESSION = ['sessionadmin' => ['replacedUntil' => time() + 60]];
+        session_write_close();
+
+        $admin = $this->makeSession(0, 30, $ids[0]);
+        $admin->activateSession();
+
+        $this->assertFalse($_SESSION['sessionadmin']['isUser']);
+        $this->assertNotContains(session_id(), $ids);
+        $this->assertSame([], $admin->emitted);
+    }
+
+    public function testTerminateBuriesTheCurrentIdAndStartsAGuestSession(): void
+    {
+        $b = $this->loginAndEnd();
+
+        $admin = $this->makeSession(0, 30, $b);
+        $admin->activateSession();
+        $admin->terminate();
+        $final = $this->endRequest();
+
+        $this->assertNotSame($b, $final);
+        $this->assertSame(['replacedUntil'], array_keys($this->peek($b)['sessionadmin']), 'B holds only a tombstone');
+    }
+
+    public function testLogoutOnAStoreThatRefusesWritesDeletesTheSession(): void
+    {
+        $b = $this->loginAndEnd();
+
+        // from now on the store accepts reads and deletes but refuses writes
+        $store = new class extends \SessionHandler {
+            public bool $refuse = false;
+            public function write(string $id, string $data): bool { return $this->refuse ? false : parent::write($id, $data); }
+        };
+        session_write_close();
+        session_set_save_handler($store, true);
+        $admin = $this->makeSession(0, 30, $b);
+        $admin->activateSession();
+        $this->assertTrue($_SESSION['sessionadmin']['isUser']);
+        $store->refuse = true;
+        $warnings = [];
+        set_error_handler(static function (int $no, string $msg) use (&$warnings): bool { $warnings[] = $msg; return true; });
+        try {
+            $admin->terminate();
+        } finally {
+            restore_error_handler();
+            $store->refuse = false;
+        }
+        $this->assertNotEmpty(array_filter($warnings, static fn (string $w): bool => str_contains($w, 'Failed to write session data')), 'PHP reports the refused write');
+        $this->endRequest();
+
+        $this->assertEmpty($this->peek($b)['sessionadmin']['isUser'] ?? false, 'no tombstone could be written: the record was deleted instead');
+    }
+
+    public function testQueuedSessionCookiesIsEmptyWithoutSentHeaders(): void
+    {
+        $this->assertSame([], $this->makeSession()->callQueuedSessionCookies());
+    }
+
+    public function testDetachSessionStartsAGuestSessionWithANewId(): void
+    {
+        $admin = $this->makeSession();
+        $admin->activateSession();
+        $old = session_id();
+        $_SESSION['sessionadmin']['isUser'] = true;
+        $admin->callDetachSession();
+
+        $this->assertNotSame($old, session_id());
+        $this->assertSame(PHP_SESSION_ACTIVE, session_status());
+        $this->assertArrayNotHasKey('isUser', $_SESSION['sessionadmin'] ?? []);
     }
 
     // ── logout / destroy ────────────────────────────────────────────────────

@@ -100,9 +100,25 @@ session.cookie_samesite = Lax ; inherited by the session cookie
 
 | Event | What happens to the id |
 |---|---|
-| `createUserSession()` | The id is replaced **before** the session is marked authenticated and the old session is deleted at once. The pre-login id is never authenticated. Guest data of the same request moves to the new id. If the id cannot be replaced (e.g. output already sent) a `SessionAdminException` is thrown and nothing is authenticated. |
-| `terminate()`, expiry, hijacking detected | The session is destroyed and the request ends as a guest with a **new** id — also with `session.use_strict_mode=0`. The id the browser sent is not resumed. |
+| `createUserSession()` | The id is replaced **before** the session is marked authenticated; the old id keeps only a [tombstone](#tombstones-replaced-and-buried-ids). The pre-login id is never authenticated. Guest data of the same request moves to the new id. If the id cannot be replaced (e.g. output already sent) a `SessionAdminException` is thrown and nothing is authenticated. |
+| `terminate()` | The current id is **buried** (a tombstone is written and read back) and the request ends as a guest with a **new** id — also with `session.use_strict_mode=0`. The id the browser sent is not resumed. |
+| Expiry, hijacking detected | The session is destroyed (deleted, no tombstone) and the request ends as a guest with a new id. |
 | Random rotation | **Off by default.** Set `$rotationChance` (0–100, % of authenticated requests) in your constructor to enable it. |
+
+#### Tombstones: replaced and buried ids
+
+When login replaces an id, or logout buries it, the old id is not deleted: it keeps a **tombstone**, a record with only an expiry mark (`replacedUntil`) — no user, no guest data, no pointer to the new id. Deleting would be unsafe: with PHP's file handler a request already queued on the session lock reads the removed record when it wakes up and stays authenticated.
+
+A request that presents a tombstoned id (a parallel request that carried the old cookie) is handled as a guest **without a session cookie**: sending one would overwrite the good cookie the browser just received. After `$replacedIdTtl` seconds (default `60`) the tombstone is destroyed and the visitor gets a fresh id with a cookie.
+
+Extension points for code that opens sessions by itself (for example a framework that releases the session early and reopens it with `session_start()`): `sessionIsReplaced()` (call it right after `session_start()`), `detachSession()` (turns the session into a guest session without a cookie), `queuedSessionCookies()` and `removeQueuedSessionCookie()`. They are `protected`: do not declare members with those names in your subclass unless you mean to override them. `tombstone()`, `buryAndRestart()` and `$replacedIdTtl` are protected too.
+
+Limits (not covered):
+- **Handlers without locking.** A request that read the session *before* a login or logout and ends *after* it writes its old data back over the tombstone (after a logout, an authenticated session comes back). The same happened before with deletion. Use a handler that locks the session (PHP's `files` handler, or one that implements locking).
+- **Lifetime.** The tombstone lasts `min($replacedIdTtl, session.gc_maxlifetime)`; a store that drops it earlier makes that id behave as an unknown one (a guest with a cookie, the pre-3.0.3 behaviour). A request carrying the old id that *reaches the server* more than `$replacedIdTtl` seconds after the login gets a new guest cookie.
+- **Order on the network.** If the response with the old id leaves the server before the login but the browser processes it after the response of the login, the old cookie wins. The server cannot prevent it.
+- **Applications that release the session before the end of the request** (`session_write_close()` early) need their own handling too: 3.0.3 closes the races that happen on the server's session lock, not those between a cookie queued early and a login that runs later.
+- Two simultaneous logins with the same guest id leave two valid ids; the first request of a visitor without a cookie that is in flight during a login cannot be correlated with it.
 
 Random rotation and parallel requests: when an id is rotated, requests that were already in flight with the old cookie (typical in SPAs) would end as guests and could overwrite the good cookie. `$rotationGraceSeconds` (default `30`) keeps the old id as a data-less pointer to the new session for that long: such requests continue as the user, the holder of the old id is **not** given the new id, and `terminate()` kills the pointer's target. `0` deletes the old session at once (simplest, but parallel requests can log the user out). Only enable rotation if you accept a short window in which a stolen *old* id still works.
 

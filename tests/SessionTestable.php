@@ -143,6 +143,31 @@ abstract class SessionTestable extends SessionAdmin
         $this->regenerateSession();
     }
 
+    public function callSessionIsReplaced(): bool
+    {
+        return $this->sessionIsReplaced();
+    }
+
+    public function callTombstone(): array
+    {
+        return $this->tombstone();
+    }
+
+    public function callBuryAndRestart(): void
+    {
+        $this->buryAndRestart();
+    }
+
+    public function callDetachSession(): void
+    {
+        $this->detachSession();
+    }
+
+    public function callQueuedSessionCookies(): array
+    {
+        return $this->queuedSessionCookies();
+    }
+
     public function callReplaceSessionId(): void
     {
         $this->replaceSessionId();

@@ -180,8 +180,12 @@ abstract class SessionAdmin extends Session implements SessionInterface
      */
     public function terminate(): void
     {
-        $_SESSION = [];
-        $this->destroySession();
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            $this->buryAndRestart();
+        } else {
+            $_SESSION = [];
+            $this->destroySession();
+        }
 
         if (!$this->appIsSpa && $this->terminateRedirects) {
             $this->redirectToIndex();
@@ -209,6 +213,54 @@ abstract class SessionAdmin extends Session implements SessionInterface
     }
 
     /**
+     * Ends the current session for good and starts a guest session with a new id.
+     *
+     * The current id is not deleted but BURIED: a tombstone is written under it and read back. A
+     * delete would unlink the record while another request is queued on its lock; that request
+     * would then read the removed, still authenticated data. The read-back catches a store that
+     * refuses the write (then the record is deleted, which is the best that store can do).
+     *
+     * @return void
+     */
+    protected function buryAndRestart(): void
+    {
+        $id = session_id();
+        $_SESSION = $this->tombstone();
+        session_write_close();
+
+        session_id($id);
+        if (session_start()) {
+            if ($this->sessionIsReplaced()) {
+                session_abort(); // leaves the tombstone (and its timestamp) untouched
+            } else {
+                session_destroy();
+            }
+        }
+
+        $_SESSION = [];
+        session_id(session_create_id());
+        $this->activateSession();
+    }
+
+    /**
+     * Turns the session just opened into a guest session without a cookie.
+     *
+     * Used when the id the request presented has been replaced (login) or buried (logout): the
+     * tombstone is released untouched (session_abort() writes nothing and takes no lock), the
+     * request continues under a fresh guest id, and no Set-Cookie is sent for it, so the good
+     * cookie the browser already received is not overwritten. Extension point.
+     *
+     * @return void
+     */
+    protected function detachSession(): void
+    {
+        session_abort();
+        session_id(session_create_id());
+        session_start();
+        $this->removeQueuedSessionCookie();
+    }
+
+    /**
      * Removes the session cookie PHP has queued in this response, keeping every other
      * Set-Cookie header.
      *
@@ -229,17 +281,30 @@ abstract class SessionAdmin extends Session implements SessionInterface
     }
 
     /**
-     * Follows a rotation stub: when the id the browser sent was replaced by a random
-     * rotation less than $rotationGraceSeconds ago, the request continues in the session
-     * it was rotated to and the cookie for that id is sent. An expired stub is destroyed.
+     * Resolves the id the browser presented.
+     *
+     * - A tombstone (replaced by login, buried by logout): valid -> detachSession() (guest, no
+     *   cookie); expired -> destroySession() (fresh id with cookie).
+     * - A rotation stub (random rotation, opt-in): while within $rotationGraceSeconds the request
+     *   continues in the session it was rotated to, without being sent the new id; an expired stub
+     *   is destroyed. Up to 3 hops are followed, and the tombstone check runs before every hop and
+     *   after the last one, so a pointer that ends in a tombstone ends as a guest.
      *
      * @return void
      */
     protected function followRotatedSession(): void
     {
-        for ($hops = 0; $hops < 3; $hops++) {
+        for ($hops = 0; $hops < 4; $hops++) {
+            if ($this->sessionIsReplaced()) {
+                if (time() > (int) $_SESSION['sessionadmin']['replacedUntil']) {
+                    $this->destroySession();
+                } else {
+                    $this->detachSession();
+                }
+                return;
+            }
             $stub = $_SESSION['sessionadmin'] ?? null;
-            if (!is_array($stub) || !isset($stub['rotatedTo'])) {
+            if (!is_array($stub) || !isset($stub['rotatedTo']) || $hops === 3) {
                 return;
             }
             if (time() > (int) ($stub['rotatedUntil'] ?? 0)) {
