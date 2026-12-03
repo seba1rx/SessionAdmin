@@ -110,6 +110,26 @@ abstract class Session{
      */
     protected $secure = NULL;
 
+    /**
+     * SameSite attribute of the session cookie: 'Lax', 'Strict' or 'None'.
+     * Null (default) uses PHP's session.cookie_samesite, or 'Lax' when that is empty,
+     * so the cookie never goes out without SameSite. 'None' is only sent on a secure
+     * cookie (browsers reject it otherwise); without Secure it falls back to 'Lax'.
+     *
+     * @var string|null
+     */
+    protected $sameSite = null;
+
+    /**
+     * Reverse proxies / load balancers whose X-Forwarded-Proto is trusted to decide
+     * Secure (IPs or CIDR ranges, IPv4 or IPv6). Empty (default) trusts no header: only
+     * $_SERVER['HTTPS'] counts. Behind a proxy that terminates TLS, list it here, or set
+     * $secure = true yourself.
+     *
+     * @var array<int, string>
+     */
+    protected $trustedProxies = [];
+
 
     /**
      * Returns true if the Session has the key isUser and the value is true
@@ -158,13 +178,122 @@ abstract class Session{
     /**
      * Set the domain to current domain if not set
      * Set the secure value to whether the site is being accessed with SSL
+     * Set the SameSite value (see $sameSite)
      *
      * @return void
+     * @throws \InvalidArgumentException when $sameSite is not Lax, Strict or None
      */
     protected function preparesDomainAndSecureVars(): void
     {
         $this->domain ??= $_SERVER['SERVER_NAME'];
-        $this->secure ??= isset($_SERVER['HTTPS']);
+        $this->secure ??= $this->requestIsSecure();
+        $this->sameSite = $this->resolveSameSite();
+    }
+
+    /**
+     * Whether the request reached the app over HTTPS: $_SERVER['HTTPS'] set and not 'off'
+     * (IIS sends 'off'), or X-Forwarded-Proto 'https' sent by a proxy listed in $trustedProxies.
+     *
+     * @return bool
+     */
+    protected function requestIsSecure(): bool
+    {
+        $https = $_SERVER['HTTPS'] ?? '';
+        if (is_string($https) && $https !== '' && strtolower($https) !== 'off') {
+            return true;
+        }
+
+        $proto = $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? null;
+        if (!is_string($proto) || !$this->remoteIsTrustedProxy()) {
+            return false;
+        }
+        // with a chain the trusted proxy appends its own value: the last one is the one it
+        // vouches for (earlier values may come from the client)
+        $values = explode(',', $proto);
+        return strtolower(trim((string) end($values))) === 'https';
+    }
+
+    /**
+     * The SameSite value to send (see $sameSite).
+     *
+     * An invalid $sameSite (set by the developer) throws; an invalid or empty
+     * session.cookie_samesite falls back to 'Lax', so a php.ini typo never breaks requests.
+     *
+     * @return string Lax, Strict or None
+     * @throws \InvalidArgumentException when $sameSite is not Lax, Strict or None
+     */
+    protected function resolveSameSite(): string
+    {
+        $fromProperty = $this->sameSite !== null;
+        $value = ucfirst(strtolower(trim((string) ($fromProperty ? $this->sameSite : ini_get('session.cookie_samesite')))));
+
+        if (!in_array($value, ['Lax', 'Strict', 'None'], true)) {
+            if ($fromProperty) {
+                throw new \InvalidArgumentException("sameSite must be Lax, Strict or None, '{$this->sameSite}' given");
+            }
+            return 'Lax';
+        }
+
+        return $value === 'None' && !$this->secure ? 'Lax' : $value;
+    }
+
+    /**
+     * Whether REMOTE_ADDR is one of $trustedProxies (exact IP or CIDR range).
+     *
+     * @return bool
+     */
+    protected function remoteIsTrustedProxy(): bool
+    {
+        $remote = $_SERVER['REMOTE_ADDR'] ?? '';
+        if (!is_string($remote) || filter_var($remote, FILTER_VALIDATE_IP) === false) {
+            return false;
+        }
+        // dual-stack sockets report IPv4 clients as ::ffff:a.b.c.d
+        if (stripos($remote, '::ffff:') === 0 && filter_var(substr($remote, 7), FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            $remote = substr($remote, 7);
+        }
+        foreach ($this->trustedProxies as $proxy) {
+            if (self::ipMatches($remote, (string) $proxy)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether $ip equals $range, or falls inside it when $range is a CIDR block.
+     *
+     * @param string $ip valid IPv4 or IPv6 address
+     * @param string $range IP or CIDR (e.g. 10.0.0.0/8, 2001:db8::/32)
+     * @return bool
+     */
+    private static function ipMatches(string $ip, string $range): bool
+    {
+        if (!str_contains($range, '/')) {
+            return inet_pton($ip) !== false && inet_pton($ip) === @inet_pton(trim($range));
+        }
+
+        [$subnet, $bits] = explode('/', trim($range), 2);
+        $ipBin = inet_pton($ip);
+        $subnetBin = @inet_pton($subnet);
+        if ($ipBin === false || $subnetBin === false || strlen($ipBin) !== strlen($subnetBin) || !ctype_digit($bits)) {
+            return false;
+        }
+        $bits = (int) $bits;
+        if ($bits > strlen($ipBin) * 8) {
+            return false;
+        }
+
+        $bytes = intdiv($bits, 8);
+        if (strncmp($ipBin, $subnetBin, $bytes) !== 0) {
+            return false;
+        }
+        $rest = $bits % 8;
+        if ($rest === 0) {
+            return true;
+        }
+        $mask = (0xFF << (8 - $rest)) & 0xFF;
+        return (ord($ipBin[$bytes]) & $mask) === (ord($subnetBin[$bytes]) & $mask);
     }
 
     /**
@@ -190,7 +319,14 @@ abstract class Session{
     {
         if (session_status() !== PHP_SESSION_ACTIVE) {
             $this->preparesDomainAndSecureVars();
-            session_set_cookie_params($this->sessionLifetime, $this->path, $this->domain, $this->secure, true);
+            session_set_cookie_params([
+                'lifetime' => $this->sessionLifetime,
+                'path'     => $this->path,
+                'domain'   => $this->domain,
+                'secure'   => (bool) $this->secure,
+                'httponly' => true,
+                'samesite' => $this->sameSite,
+            ]);
             ini_set('session.gc_maxlifetime', (string)$this->sessionLifetime);
             return;
         }
@@ -252,7 +388,11 @@ abstract class Session{
             'domain'   => $params['domain'],
             'secure'   => $params['secure'],
             'httponly' => true,
-            'samesite' => $params['samesite'] ?? '',
+            // the session may have been started before activateSession() (no params set by us)
+            // and an invalid session.cookie_samesite falls back to Lax, as on the normal path
+            'samesite' => in_array(ucfirst(strtolower(trim((string) ($params['samesite'] ?? '')))), ['Lax', 'Strict', 'None'], true)
+                ? ucfirst(strtolower(trim((string) $params['samesite'])))
+                : $this->resolveSameSite(),
         ]);
     }
 

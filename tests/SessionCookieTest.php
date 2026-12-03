@@ -255,4 +255,210 @@ class SessionCookieTest extends TestCase
         $this->assertSame('example.com', $c['domain']);
         $this->assertTrue($c['secure']);
     }
+
+    // ── Secure behind proxies, SameSite ─────────────────────────────────────
+
+    /**
+     * A returning session with some protected cookie settings set, as a subclass constructor would.
+     *
+     * @param array<string, mixed> $props
+     * @return SessionTestable
+     */
+    private function makeConfiguredSession(array $props): SessionTestable
+    {
+        $admin = $this->makeReturningSession();
+        (function () use ($props) {
+            foreach ($props as $k => $v) {
+                $this->{$k} = $v;
+            }
+        })->call($admin);
+        return $admin;
+    }
+
+    public function testHttpsOffIsNotSecure(): void
+    {
+        $_SERVER['HTTPS'] = 'off';   // IIS
+        $admin = $this->makeReturningSession();
+        $admin->activateSession();
+
+        $this->assertFalse($admin->emitted[0]['secure']);
+    }
+
+    public function testForwardedProtoFromATrustedProxyMarksCookieSecure(): void
+    {
+        $_SERVER['REMOTE_ADDR'] = '10.1.2.3';
+        $_SERVER['HTTP_X_FORWARDED_PROTO'] = 'https';
+        $admin = $this->makeConfiguredSession(['trustedProxies' => ['10.0.0.0/8']]);
+        $admin->activateSession();
+
+        $this->assertTrue($admin->emitted[0]['secure']);
+        $this->assertHardenedCookie($admin->emitted[0]);
+    }
+
+    public function testForwardedProtoFromAnUntrustedClientIsIgnored(): void
+    {
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.9';
+        $_SERVER['HTTP_X_FORWARDED_PROTO'] = 'https';
+        $admin = $this->makeConfiguredSession(['trustedProxies' => ['10.0.0.0/8', '192.0.2.1']]);
+        $admin->activateSession();
+
+        $this->assertFalse($admin->emitted[0]['secure']);
+    }
+
+    public function testForwardedProtoIsIgnoredWithoutTrustedProxies(): void
+    {
+        $_SERVER['HTTP_X_FORWARDED_PROTO'] = 'https';
+        $admin = $this->makeReturningSession();
+        $admin->activateSession();
+
+        $this->assertFalse($admin->emitted[0]['secure']);
+    }
+
+    public function testLastForwardedProtoOfAChainWinsAndIpv6ProxiesMatch(): void
+    {
+        $_SERVER['REMOTE_ADDR'] = '2001:db8::5';
+        $_SERVER['HTTP_X_FORWARDED_PROTO'] = 'http, https';   // the client may send the first value
+        $admin = $this->makeConfiguredSession(['trustedProxies' => ['2001:db8::/32']]);
+        $admin->activateSession();
+        $this->assertTrue($admin->emitted[0]['secure']);
+        session_write_close();
+
+        session_id(bin2hex(random_bytes(16)));
+        $_SERVER['HTTP_X_FORWARDED_PROTO'] = 'https, http';   // a forged first value does not win
+        $spoofed = $this->makeConfiguredSession(['trustedProxies' => ['2001:db8::/32']]);
+        $spoofed->activateSession();
+        $this->assertFalse($spoofed->emitted[0]['secure']);
+    }
+
+    public function testIpv4MappedRemoteAddressMatchesAnIpv4Proxy(): void
+    {
+        $_SERVER['REMOTE_ADDR'] = '::ffff:10.1.2.3';
+        $_SERVER['HTTP_X_FORWARDED_PROTO'] = 'https';
+        $admin = $this->makeConfiguredSession(['trustedProxies' => ['10.0.0.0/8']]);
+        $admin->activateSession();
+
+        $this->assertTrue($admin->emitted[0]['secure']);
+    }
+
+    public function testEmptyAndUppercaseOffHttpsAreNotSecure(): void
+    {
+        foreach (['', 'OFF'] as $value) {
+            session_id(bin2hex(random_bytes(16)));
+            $_SERVER['HTTPS'] = $value;
+            $admin = $this->makeReturningSession();
+            $admin->activateSession();
+            $this->assertFalse($admin->emitted[0]['secure'], "HTTPS='{$value}'");
+            session_write_close();
+        }
+    }
+
+    /**
+     * @return array<string, array{string, string, bool}>
+     */
+    public static function ipRanges(): array
+    {
+        return [
+            'exact ipv4'          => ['192.0.2.1', '192.0.2.1', true],
+            'exact ipv4 other'    => ['192.0.2.2', '192.0.2.1', false],
+            '/0 matches all v4'   => ['203.0.113.9', '0.0.0.0/0', true],
+            '/32'                 => ['192.0.2.1', '192.0.2.1/32', true],
+            '/32 other'           => ['192.0.2.2', '192.0.2.1/32', false],
+            '/12 inside'          => ['172.31.255.1', '172.16.0.0/12', true],
+            '/12 outside'         => ['172.32.0.1', '172.16.0.0/12', false],
+            '/128'                => ['2001:db8::1', '2001:db8::1/128', true],
+            'v4 against v6 range' => ['10.0.0.1', '::/0', false],
+            'v6 against v4 range' => ['2001:db8::1', '0.0.0.0/0', false],
+            'no bits'             => ['10.0.0.1', '10.0.0.0/', false],
+            'too many bits'       => ['10.0.0.1', '10.0.0.0/33', false],
+            'bad subnet'          => ['10.0.0.1', 'x/8', false],
+            'bad entry'           => ['10.0.0.1', 'not-an-ip', false],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('ipRanges')]
+    public function testIpMatches(string $ip, string $range, bool $expected): void
+    {
+        $m = new \ReflectionMethod(Session::class, 'ipMatches');
+        $this->assertSame($expected, $m->invoke(null, $ip, $range));
+    }
+
+    public function testInvalidPhpSameSiteFallsBackToLaxInsteadOfThrowing(): void
+    {
+        ini_set('session.cookie_samesite', 'lax ');   // trailing space: accepted
+        $admin = $this->makeReturningSession();
+        $admin->activateSession();
+        $this->assertSame('Lax', $admin->emitted[0]['samesite']);
+        session_write_close();
+
+        session_id(bin2hex(random_bytes(16)));
+        ini_set('session.cookie_samesite', 'Sometimes');
+        $other = $this->makeReturningSession();
+        $other->activateSession();
+        $this->assertSame('Lax', $other->emitted[0]['samesite']);
+    }
+
+    public function testSameSiteIsSentWhenTheSessionWasStartedBeforeActivate(): void
+    {
+        ini_set('session.cookie_samesite', '');
+        session_name(self::NAME);
+        session_start();
+        $admin = $this->makeReturningSession();
+        $admin->activateSession();
+
+        $this->assertNotEmpty($admin->emitted);
+        $this->assertSame('Lax', end($admin->emitted)['samesite']);
+    }
+
+    public function testAnInvalidPhpSameSiteFallsBackToLaxWhenTheSessionWasStartedBeforeActivate(): void
+    {
+        ini_set('session.cookie_samesite', 'Sometimes');
+        session_name(self::NAME);
+        session_start();
+        $admin = $this->makeReturningSession();
+        $admin->activateSession();
+
+        $this->assertNotEmpty($admin->emitted);
+        $this->assertSame('Lax', end($admin->emitted)['samesite']);
+    }
+
+    public function testSameSiteDefaultsToLaxWhenPhpHasNone(): void
+    {
+        ini_set('session.cookie_samesite', '');
+        $admin = $this->makeReturningSession();
+        $admin->activateSession();
+
+        $this->assertSame('Lax', $admin->emitted[0]['samesite']);
+    }
+
+    public function testSameSiteOptionWinsOverPhpSetting(): void
+    {
+        ini_set('session.cookie_samesite', 'Lax');
+        $admin = $this->makeConfiguredSession(['sameSite' => 'strict']);
+        $admin->activateSession();
+
+        $this->assertSame('Strict', $admin->emitted[0]['samesite']);
+    }
+
+    public function testSameSiteNoneNeedsSecure(): void
+    {
+        $admin = $this->makeConfiguredSession(['sameSite' => 'None']);
+        $admin->activateSession();
+        $this->assertSame('Lax', $admin->emitted[0]['samesite'], 'browsers reject None without Secure');
+        session_write_close();
+
+        session_id(bin2hex(random_bytes(16)));
+        $_SERVER['HTTPS'] = 'on';
+        $secure = $this->makeConfiguredSession(['sameSite' => 'None']);
+        $secure->activateSession();
+        $this->assertSame('None', $secure->emitted[0]['samesite']);
+        $this->assertTrue($secure->emitted[0]['secure']);
+    }
+
+    public function testInvalidSameSiteThrows(): void
+    {
+        $admin = $this->makeConfiguredSession(['sameSite' => 'Sometimes']);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $admin->activateSession();
+    }
 }

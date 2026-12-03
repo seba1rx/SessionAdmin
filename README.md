@@ -83,7 +83,7 @@ The full class is documented via docblocks — your IDE will surface every prope
 
 Each request ends with **exactly one** session `Set-Cookie`, always `HttpOnly` (and `Secure` when
 the request is HTTPS), using the attributes of `session_get_cookie_params()` (`path`, `domain`,
-`secure`, `samesite`). PHP sends it when the id is new or regenerated (first visit, login, random
+`secure`, `samesite`), which the library sets from the options below. PHP sends it when the id is new or regenerated (first visit, login, random
 regeneration); otherwise the library sends a single refresh cookie with identical attributes so the
 expiration slides by `$sessionLifetime`.
 
@@ -93,6 +93,25 @@ Recommended `php.ini` hardening:
 session.use_strict_mode = 1   ; reject ids the server did not issue (session fixation)
 session.cookie_samesite = Lax ; inherited by the session cookie
 ```
+
+Cookie options (protected properties, set them in your constructor):
+
+```php
+public function __construct()
+{
+    $this->sessionName    = 'my_app';
+    $this->sameSite       = 'Lax';            // 'Lax' | 'Strict' | 'None'; null = session.cookie_samesite, or 'Lax'
+    $this->trustedProxies = ['10.0.0.0/8'];   // behind a load balancer that terminates TLS
+    // $this->secure      = true;             // or force it; null (default) = detect
+}
+```
+
+- **`Secure`** is detected per request: `$_SERVER['HTTPS']` set and not `off`, or `X-Forwarded-Proto: https`
+  set by a proxy listed in `$trustedProxies` (IPs or CIDR, IPv4/IPv6). With a chain, the last value counts (the one
+  your proxy appended). The header from anyone else is ignored.
+- **`SameSite`** is always sent. `None` is only sent on a `Secure` cookie (browsers reject it otherwise): without
+  `Secure` it falls back to `Lax`. Any other value in `$sameSite` throws `InvalidArgumentException`; an invalid
+  `session.cookie_samesite` falls back to `Lax`. Also sent when the session was started before `activateSession()`.
 
 > Versions up to 3.0.0 re-sent the cookie without `HttpOnly`/`Secure`/`domain`. Upgrade to 3.0.1 — see [CHANGELOG.md](CHANGELOG.md).
 

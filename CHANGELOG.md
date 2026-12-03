@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.0.5
+
+### Security
+
+- **`Secure` was set on plain HTTP under IIS and never behind a TLS proxy.** It was decided with `isset($_SERVER['HTTPS'])`: IIS sends `HTTPS=off` on plain HTTP, so the cookie was marked `Secure` (and dropped by the browser); behind a load balancer that terminates TLS, `HTTPS` is not set and the cookie went out without `Secure`. Now `HTTPS` must be set and not `off`, or the last value of `X-Forwarded-Proto` must be `https` and come from an address in the new `$trustedProxies` (`::ffff:` mapped IPv4 addresses match IPv4 entries). The header from anyone else is ignored, as before.
+- **The cookie could go out without `SameSite`** when `session.cookie_samesite` was empty, including the refresh cookie of a session started before `activateSession()`. It now defaults to `Lax`.
+
+### Added
+
+- Protected properties `$sameSite` (`'Lax'`, `'Strict'` or `'None'`; `null` = `session.cookie_samesite`, or `'Lax'`) and `$trustedProxies` (IPs or CIDR ranges, IPv4/IPv6), and protected methods `requestIsSecure()`, `resolveSameSite()` and `remoteIsTrustedProxy()`. Subclasses must not declare members with these names unless they intend to override them.
+
+### Changed
+
+- With an empty `session.cookie_samesite`, the cookie now carries `SameSite=Lax`. Apps that need cross-site cookies set `$sameSite = 'None'` (sent only with `Secure`).
+- An invalid `$sameSite` value throws `InvalidArgumentException` from `activateSession()`. An invalid `session.cookie_samesite` falls back to `Lax` (it never breaks requests). The new properties are untyped, like the others, so subclasses that already declared them keep working.
+
 ## 3.0.4
 
 ### Fixed

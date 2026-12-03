@@ -120,6 +120,9 @@ Set on the instance before calling `activateSession()`. Typically set in the con
 | `$allowedUrls` | `array` | `[]` | Filenames allowed to load for guests (MPA). Append to after login for private pages. |
 | `$ignoreInAuthorization` | `array` | `[]` | Filenames that bypass URL authorization (auth handlers, logout endpoints). |
 | `$ipOctetsToCheck` | `int` | `2` | Number of IP octets compared for hijacking detection (2–4). |
+| `$secure` | `?bool` | `null` | Secure flag of the cookie. `null` = detect: `HTTPS` set and not `off`, or `X-Forwarded-Proto: https` from a `$trustedProxies` address. |
+| `$sameSite` | `?string` | `null` | `'Lax'`, `'Strict'` or `'None'` (`None` only with Secure, else `Lax`). `null` = `session.cookie_samesite`, or `'Lax'` when empty or invalid. An invalid `$sameSite` → `InvalidArgumentException`. |
+| `$trustedProxies` | `array` | `[]` | IPs/CIDR (IPv4/IPv6; `::ffff:` mapped addresses match IPv4) whose `X-Forwarded-Proto` decides `Secure` (last value of a chain). Empty = the header is ignored. |
 | `$proxyAwareIpDetection` | `bool` | `true` | Read IP from proxy headers (`X-Forwarded-For`, etc.). Set to `false` for `REMOTE_ADDR` only. |
 | `$terminateRedirects` | `bool` | `true` | Whether `terminate()` redirects to `index.php` (MPA only). |
 | `$keys` | `array` | `[]` | Key-value pairs pre-seeded into `$_SESSION` on first `activateSession()`. |
@@ -209,7 +212,7 @@ The handler is registered via `session_set_save_handler()` with shutdown auto-cl
 
 **Lifetime enforcement:** If `time_sinceLastRequest` exceeds `$sessionLifetime`, the session is destroyed and a guest session starts. The check happens on every `activateSession()` call.
 
-**Session cookie:** Every request ends with exactly one session `Set-Cookie`, always `HttpOnly` (`Secure` on HTTPS), with the attributes of `session_get_cookie_params()` (`path`, `domain`, `secure`, `samesite`). PHP sends it for a new/regenerated id; otherwise `activateSession()` sends one refresh cookie with the same attributes (PHP does not refresh the expiration in `session_start()`). Versions ≤ 3.0.0 re-sent it without `HttpOnly`/`Secure`/`domain` — use ≥ 3.0.1. Recommended: `session.use_strict_mode=1`.
+**Session cookie:** Every request ends with exactly one session `Set-Cookie`, always `HttpOnly` (`Secure` on HTTPS, see `$secure`/`$trustedProxies`), always with `SameSite` (`$sameSite`), with the attributes of `session_get_cookie_params()` (`path`, `domain`, `secure`, `samesite`). PHP sends it for a new/regenerated id; otherwise `activateSession()` sends one refresh cookie with the same attributes (PHP does not refresh the expiration in `session_start()`). Versions ≤ 3.0.0 re-sent it without `HttpOnly`/`Secure`/`domain` — use ≥ 3.0.1. Recommended: `session.use_strict_mode=1`.
 
 **URL authorization (MPA):** Compares `basename($_SERVER['SCRIPT_NAME'])` against `$allowedUrls`. Files in `$ignoreInAuthorization` are exempt. Unauthorized guests are redirected to `index.php`. Does not run in SPA mode.
 
