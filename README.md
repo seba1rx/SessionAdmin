@@ -103,6 +103,7 @@ session.cookie_samesite = Lax ; inherited by the session cookie
 | `createUserSession()` | The id is replaced **before** the session is marked authenticated; the old id keeps only a [tombstone](#tombstones-replaced-and-buried-ids). The pre-login id is never authenticated. Guest data of the same request moves to the new id. If the id cannot be replaced (e.g. output already sent) a `SessionAdminException` is thrown and nothing is authenticated. |
 | `terminate()` | The current id is **buried** (a tombstone is written and read back) and the request ends as a guest with a **new** id — also with `session.use_strict_mode=0`. The id the browser sent is not resumed. |
 | Expiry, hijacking detected | The session is destroyed (deleted, no tombstone) and the request ends as a guest with a new id. |
+| Guest requests | The id is kept. Only the `sessionadmin` namespace is rebuilt: data the app stores for a guest (a CSRF token for the login form, a cart) is kept between requests. A guest idle for longer than `$sessionLifetime` loses that data. |
 | Random rotation | **Off by default.** Set `$rotationChance` (0–100, % of authenticated requests) in your constructor to enable it. |
 
 #### Tombstones: replaced and buried ids

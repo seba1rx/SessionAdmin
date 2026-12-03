@@ -127,23 +127,27 @@ abstract class Session{
      * URL authorization keys (allowedUrl, urlIsAllowedToLoad) are only written for
      * MPA apps — they are meaningless and confusing when $appIsSpa is true.
      *
-     * uniqueId is preserved across calls so it remains stable for the full session
-     * lifetime even for unauthenticated users.
+     * Only the 'sessionadmin' namespace is rebuilt: the data the app keeps for a guest (a CSRF
+     * token for the login form, a cart...) survives from one guest request to the next. uniqueId
+     * and the request timestamps are preserved too, so a guest session idle for longer than
+     * $sessionLifetime loses its app data, as an idle user session does.
      *
      * @return void
      */
     protected function configureGuestSession(): void
     {
-        $existingUniqueId = $_SESSION['sessionadmin']['uniqueId'] ?? null;
+        $previous = is_array($_SESSION['sessionadmin'] ?? null) ? $_SESSION['sessionadmin'] : [];
 
-        $_SESSION = [];
-        $_SESSION['sessionadmin'] = [];
+        if ((int) ($previous['time_sinceLastRequest'] ?? 0) > $this->sessionLifetime) {
+            $_SESSION = [];
+        }
+
+        $_SESSION['sessionadmin'] = array_intersect_key(
+            $previous,
+            array_flip(['uniqueId', 'time_atRequest', 'time_sinceLastRequest'])
+        );
         $_SESSION['sessionadmin']['isUser'] = false;
         $_SESSION['sessionadmin']['msg'] = 'you are a guest';
-
-        if ($existingUniqueId !== null) {
-            $_SESSION['sessionadmin']['uniqueId'] = $existingUniqueId;
-        }
 
         if (!$this->appIsSpa) {
             $_SESSION['sessionadmin']['allowedUrl'] = $this->allowedUrls;

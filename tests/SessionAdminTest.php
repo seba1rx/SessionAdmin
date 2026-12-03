@@ -179,7 +179,7 @@ class SessionAdminTest extends TestCase
         $uniqueId = $_SESSION['sessionadmin']['uniqueId'];
         $this->assertNotEmpty($uniqueId);
 
-        // Simulate next guest request: configureGuestSession() wipes and rebuilds the session
+        // Simulate next guest request: configureGuestSession() rebuilds the 'sessionadmin' namespace
         $this->method($admin, 'configureGuestSession')->invoke($admin);
 
         $this->assertSame(
@@ -198,6 +198,63 @@ class SessionAdminTest extends TestCase
         $this->method($admin, 'configureGuestSession')->invoke($admin);
 
         $this->assertSame('abc123preserved', $_SESSION['sessionadmin']['uniqueId']);
+    }
+
+    /**
+     * App data stored by a guest (e.g. a CSRF token for the login form) survives the next guest request.
+     *
+     * @return void
+     */
+    public function testGuestAppDataSurvivesSubsequentGuestRequests(): void
+    {
+        $admin = $this->getSessionAdminConcrete();
+        $admin->activateSession();
+        $_SESSION['csrf'] = 'token-of-the-login-form';
+        $_SESSION['cart'] = ['apple' => 3];
+
+        $this->method($admin, 'setSessionTimeStamps')->invoke($admin);
+        $this->method($admin, 'configureGuestSession')->invoke($admin);
+
+        $this->assertSame('token-of-the-login-form', $_SESSION['csrf']);
+        $this->assertSame(['apple' => 3], $_SESSION['cart']);
+        $this->assertFalse($_SESSION['sessionadmin']['isUser']);
+        $this->assertArrayHasKey('time_atRequest', $_SESSION['sessionadmin'], 'guest timestamps are kept so idle guests can expire');
+    }
+
+    /**
+     * A guest session idle for longer than $sessionLifetime loses its app data (it keeps its uniqueId).
+     *
+     * @return void
+     */
+    public function testIdleGuestSessionLosesAppData(): void
+    {
+        session_start();
+        $_SESSION['csrf'] = 'stale-token';
+        $_SESSION['sessionadmin'] = ['uniqueId' => 'idleguest123', 'time_atRequest' => time(), 'time_sinceLastRequest' => 999999];
+
+        $admin = $this->getSessionAdminConcrete();
+        $this->method($admin, 'configureGuestSession')->invoke($admin);
+
+        $this->assertArrayNotHasKey('csrf', $_SESSION);
+        $this->assertSame('idleguest123', $_SESSION['sessionadmin']['uniqueId']);
+        $this->assertFalse($_SESSION['sessionadmin']['isUser']);
+    }
+
+    /**
+     * Only guest keys survive in the 'sessionadmin' namespace: a leftover id_user never reaches a guest.
+     *
+     * @return void
+     */
+    public function testGuestNamespaceDropsUserKeys(): void
+    {
+        session_start();
+        $_SESSION['sessionadmin'] = ['uniqueId' => 'u1', 'isUser' => false, 'id_user' => 42, 'msg' => 'you are a user'];
+
+        $admin = $this->getSessionAdminConcrete();
+        $this->method($admin, 'configureGuestSession')->invoke($admin);
+
+        $this->assertArrayNotHasKey('id_user', $_SESSION['sessionadmin']);
+        $this->assertSame('you are a guest', $_SESSION['sessionadmin']['msg']);
     }
 
     public function testActivateSessionGeneratesUniqueId(): void

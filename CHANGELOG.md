@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.0.4
+
+### Fixed
+
+- **Guest sessions lost their data on every request.** `configureGuestSession()` ran `$_SESSION = []` on each request of a visitor who is not logged in, so anything the app stored for a guest disappeared on the next request: a CSRF token for the login form never matched (exhaust 1.3 `request.csrf` answered 419 to every login), and a guest cart could not move to the new id at login as documented. Now only the `sessionadmin` namespace is rebuilt (unknown keys such as `id_user` are still dropped from it) and the other keys are kept.
+- Guest sessions now keep `time_atRequest` and `time_sinceLastRequest`, as documented in "Session data". A guest session idle for longer than `$sessionLifetime` loses its app data (it keeps its `uniqueId`), the same idle limit as user sessions.
+
+### Changed
+
+- Apps that relied on guest data being dropped on every request must clear it themselves. Logout, expiry and hijacking still clear everything (`terminate()`/`destroySession()`).
+
 ## 3.0.3
 
 ### Security
