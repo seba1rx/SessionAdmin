@@ -590,6 +590,65 @@ class SessionAdminTest extends TestCase
         $this->method($admin, 'requestIsHijackingAttempt')->invoke($admin);
     }
 
+    public function testZeroOctetsIgnoresTheIpButStillChecksTheUserAgent(): void
+    {
+        session_start();
+        $_SESSION['sessionadmin']['ipPrefix']  = '192.168';
+        $_SESSION['sessionadmin']['userAgent'] = 'PHPUnit';
+        $_SERVER['REMOTE_ADDR'] = '10.0.0.5'; // another network
+
+        $admin = $this->getSessionAdminConcrete();
+        $admin->ipOctetsToCheck = 0;
+        $this->assertFalse($this->method($admin, 'requestIsHijackingAttempt')->invoke($admin));
+
+        $_SERVER['HTTP_USER_AGENT'] = 'EvilBrowser/1.0';
+        $this->assertTrue($this->method($admin, 'requestIsHijackingAttempt')->invoke($admin));
+    }
+
+    public function testZeroOctetsStoresNoIpPrefixAndAcceptsAnyIpLater(): void
+    {
+        session_start();
+        $_SESSION = [];
+        $_SERVER['REMOTE_ADDR'] = '192.168.1.100';
+
+        $admin = $this->getSessionAdminConcrete();
+        $admin->ipOctetsToCheck = 0;
+        $this->assertFalse($this->method($admin, 'requestIsHijackingAttempt')->invoke($admin));
+        $this->assertSame('', $_SESSION['sessionadmin']['ipPrefix']);
+
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.9';
+        $this->assertFalse($this->method($admin, 'requestIsHijackingAttempt')->invoke($admin));
+    }
+
+    public function testTwoOctetsStillDetectsAnIpChange(): void
+    {
+        session_start();
+        $_SESSION = [];
+        $_SERVER['REMOTE_ADDR'] = '192.168.1.100';
+
+        $admin = $this->getSessionAdminConcrete();
+        $this->assertFalse($this->method($admin, 'requestIsHijackingAttempt')->invoke($admin));
+        $_SERVER['REMOTE_ADDR'] = '10.0.0.5';
+        $this->assertTrue($this->method($admin, 'requestIsHijackingAttempt')->invoke($admin));
+    }
+
+    public function testNonIntegerOctetsDoNotDisableTheCheck(): void
+    {
+        session_start();
+        $_SESSION = [];
+
+        foreach (['0', false, null, 'abc'] as $value) {
+            $admin = $this->getSessionAdminConcrete();
+            $admin->ipOctetsToCheck = $value;
+            try {
+                $this->method($admin, 'requestIsHijackingAttempt')->invoke($admin);
+                $this->fail('ipOctetsToCheck = ' . var_export($value, true) . ' should throw');
+            } catch (SessionAdminException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
     public function testHijackingAttemptCausesGuestSessionReset(): void
     {
         $admin = $this->getSessionAdminConcrete();
@@ -678,6 +737,60 @@ class SessionAdminTest extends TestCase
         $result = $this->method($admin, 'getIpPrefix')->invoke($admin, '192.168.1.100', 4);
 
         $this->assertSame('192.168.1.100', $result);
+    }
+
+    /** @return array<string, array{string, string, int, string}> address, same prefix in another spelling, parts, prefix */
+    public static function sameIpv6Prefix(): array
+    {
+        return [
+            'compressed and expanded, same /64'    => ['2001:db8:1::5', '2001:db8:1:0:abcd:ef01:2345:6789', 4, '2001:db8:1:0'],
+            'compression inside the prefix'        => ['2001:db8::1', '2001:0db8:0000:0000:0000:0000:0000:0002', 4, '2001:db8:0:0'],
+            'upper case and leading zeros'         => ['2001:0DB8:00AB::1', '2001:db8:ab::2', 3, '2001:db8:ab'],
+            'loopback, two groups'                 => ['::1', '0:0:0:0:0:0:0:1', 2, '0:0'],
+            'IPv4-mapped and plain IPv4'           => ['::ffff:203.0.113.5', '203.0.113.5', 2, '203.0'],
+            'IPv4-mapped written in hexadecimal'   => ['::ffff:cb00:7105', '203.0.113.5', 4, '203.0.113.5'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('sameIpv6Prefix')]
+    public function testGetIpPrefixDoesNotDependOnHowTheAddressIsWritten(string $a, string $b, int $parts, string $prefix): void
+    {
+        $admin  = $this->getSessionAdminConcrete();
+        $method = $this->method($admin, 'getIpPrefix');
+
+        $this->assertSame($prefix, $method->invoke($admin, $a, $parts));
+        $this->assertSame($prefix, $method->invoke($admin, $b, $parts));
+    }
+
+    public function testIpv4MappedClientsOfDifferentNetworksHaveDifferentPrefixes(): void
+    {
+        $admin  = $this->getSessionAdminConcrete();
+        $method = $this->method($admin, 'getIpPrefix');
+
+        $this->assertNotSame(
+            $method->invoke($admin, '::ffff:203.0.113.5', 2),
+            $method->invoke($admin, '::ffff:198.51.100.7', 2)
+        );
+    }
+
+    public function testIpv6NetworksThatDifferInsideThePrefixHaveDifferentPrefixes(): void
+    {
+        $admin  = $this->getSessionAdminConcrete();
+        $method = $this->method($admin, 'getIpPrefix');
+
+        $this->assertNotSame($method->invoke($admin, '2001:db8:1::5', 3), $method->invoke($admin, '2001:db8:2::5', 3));
+    }
+
+    public function testAnIpv4MappedClientFromAnotherNetworkIsDetectedAsHijacking(): void
+    {
+        session_start();
+        $_SESSION = [];
+        $_SERVER['REMOTE_ADDR'] = '::ffff:203.0.113.5';
+
+        $admin = $this->getSessionAdminConcrete();
+        $this->assertFalse($this->method($admin, 'requestIsHijackingAttempt')->invoke($admin));
+        $_SERVER['REMOTE_ADDR'] = '::ffff:198.51.100.7';
+        $this->assertTrue($this->method($admin, 'requestIsHijackingAttempt')->invoke($admin));
     }
 
     public function testGetIpPrefixHandlesIPv6(): void

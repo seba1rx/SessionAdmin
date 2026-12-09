@@ -119,7 +119,7 @@ Set on the instance before calling `activateSession()`. Typically set in the con
 | `$useAuthorization` | `bool` | `false` | Enforces `$allowedUrls` check. Requires `$appIsSpa = false`. |
 | `$allowedUrls` | `array` | `[]` | Filenames allowed to load for guests (MPA). Append to after login for private pages. |
 | `$ignoreInAuthorization` | `array` | `[]` | Filenames that bypass URL authorization (auth handlers, logout endpoints). |
-| `$ipOctetsToCheck` | `int` | `2` | Number of IP octets compared for hijacking detection (2–4). |
+| `$ipOctetsToCheck` | `int` | `2` | Number of IP octets compared for hijacking detection (2–4). `0` skips the IP and compares only the User-Agent; any other value throws. |
 | `$secure` | `?bool` | `null` | Secure flag of the cookie. `null` = detect: `HTTPS` set and not `off`, or `X-Forwarded-Proto: https` from a `$trustedProxies` address. |
 | `$sameSite` | `?string` | `null` | `'Lax'`, `'Strict'` or `'None'` (`None` only with Secure, else `Lax`). `null` = `session.cookie_samesite`, or `'Lax'` when empty or invalid. An invalid `$sameSite` → `InvalidArgumentException`. |
 | `$trustedProxies` | `array` | `[]` | IPs/CIDR (IPv4/IPv6; `::ffff:` mapped addresses match IPv4) whose `X-Forwarded-Proto` decides `Secure` (last value of a chain). Empty = the header is ignored. |
@@ -202,7 +202,7 @@ The handler is registered via `session_set_save_handler()` with shutdown auto-cl
 
 ## Security behaviors
 
-**Hijacking detection:** On every request, the package compares the stored IP prefix and User-Agent against the incoming request. If either changed, the session is destroyed and a new guest session starts. The number of IP octets compared is controlled by `$ipOctetsToCheck` (2–4). With `$proxyAwareIpDetection = true`, the IP is read from proxy headers; with `false`, only `REMOTE_ADDR` is used.
+**Hijacking detection:** On every request, the package compares the stored IP prefix and User-Agent against the incoming request. If either changed, the session is destroyed and a new guest session starts. The number of IP octets compared is controlled by `$ipOctetsToCheck` (2–4, or `0` to compare only the User-Agent: needed when the same browser moves between networks, e.g. a laptop that wakes up elsewhere). With `$proxyAwareIpDetection = true`, the IP is read from proxy headers; with `false`, only `REMOTE_ADDR` is used.
 
 **Tombstones (3.0.3):** an id replaced by login or buried by logout is not deleted: it keeps a record with only `sessionadmin.replacedUntil` (no user, no data, no pointer). A request that presents it is a guest WITHOUT a session cookie (`detachSession()`), so it cannot overwrite the good cookie; after `$replacedIdTtl` seconds (default 60) the tombstone is destroyed and the visitor gets a fresh id with a cookie. Deleting instead would let a request queued on the session lock read the removed record and stay authenticated. Expiry and hijacking detection still DELETE (no tombstone). Protected extension points: `sessionIsReplaced()`, `detachSession()`, `queuedSessionCookies()`, `removeQueuedSessionCookie()`, `syncSessionCookies()` (3.0.6: mod_php keeps sending replaced cookies that headers_list() no longer shows; call it after opening or rotating a session yourself); do not redeclare them in subclasses by accident. Limits: handlers without locking (an in-flight request can write its old data back over the tombstone), tombstone lifetime = `min($replacedIdTtl, session.gc_maxlifetime)`, network ordering, and apps that release the session early need their own handling.
 

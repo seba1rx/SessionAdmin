@@ -12,7 +12,7 @@ composer require seba1rx/sessionadmin
 
 **Session security**
 - Named sessions with configurable cookie parameters; one `HttpOnly` (and `Secure` on HTTPS) session cookie per request
-- Hijacking detection: IP prefix + User-Agent fingerprint verified on every request
+- Hijacking detection: IP prefix + User-Agent fingerprint verified on every request (`$ipOctetsToCheck = 0` compares only the User-Agent, for users who change networks)
 - Proxy-aware IP detection (reads `X-Forwarded-For` and equivalent headers)
 - Session destruction when a request arrives after the configured lifetime
 - Session ID replaced on login (old session deleted, never authenticated) to prevent fixation; logout, expiry and hijacking detection always end with a new id
@@ -164,7 +164,7 @@ class MySession extends SessionAdmin
 | `id_user` | After login | Value passed to `createUserSession()` |
 | `msg` | Always | Human-readable state label |
 | `uniqueId` | Always | 12-char hex token, stable for the session lifetime |
-| `ipPrefix` | Always | First N octets of the client IP (hijacking detection) |
+| `ipPrefix` | Always | First N octets of the client IP (hijacking detection); `''` when `$ipOctetsToCheck` is `0` |
 | `userAgent` | Always | User-Agent string (hijacking detection) |
 | `time_atRequest` | Always | Unix timestamp of the last request |
 | `time_sinceLastRequest` | Always | Seconds elapsed since the previous request |

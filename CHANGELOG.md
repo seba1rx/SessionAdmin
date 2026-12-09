@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **The IP check did nothing for IPv4 clients reported as IPv6.** On a dual-stack socket (`listen [::]:80`, `php -S [::]:…`) `REMOTE_ADDR` is `::ffff:a.b.c.d`; the prefix was cut from that text and came out as `:` for every client, so a stolen cookie was accepted from any network. Those addresses are now compared as the IPv4 address they carry.
+
+### Fixed
+
+- **Two addresses of the same IPv6 network could end the session.** The prefix was cut from the text, so `2001:db8:1::5` and `2001:db8:1:0:abcd:…` (same /64) differed with `$ipOctetsToCheck = 4`. The prefix is now read from the binary address.
+
+### Changed — check when upgrading
+
+- The stored prefix changes for IPv4-mapped addresses and for IPv6 addresses whose compared groups were written with `::`, leading zeros or upper case. A session opened from one of those before the update ends at its next request (the user logs in again). IPv4 sessions and plain lower-case IPv6 prefixes are not affected.
+### Added
+
+- **`$ipOctetsToCheck = 0` turns the IP comparison off** and keeps the User-Agent check. With the IP check on, a person whose browser changes network (a laptop that wakes up in another place, a phone moving between Wi-Fi and mobile data) loses the session at the next request. It lowers protection against a stolen session cookie used from another network, so it is opt-in. The stored `ipPrefix` is `''` in that mode. Only the integer `0` does it: `'0'`, `false`, `null` and any other value outside 2 to 4 still throw `SessionAdminException`, so a typo never disables the check.
+
 ## 3.0.6
 
 ### Fixed

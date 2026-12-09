@@ -50,7 +50,13 @@ abstract class Session{
     public $proxyAwareIpDetection = true;
 
     /**
-     * the number of octets to consider when identifying the IP
+     * The number of IP octets (groups, for IPv6) compared to detect hijacking: 2 to 4.
+     *
+     * Use the integer `0` to stop comparing the IP and check only the User-Agent. Do it when users change networks
+     * with the same browser (a laptop that wakes up elsewhere, a phone moving between Wi-Fi and mobile data): with
+     * the IP check on, the session ends at the first request from the new network. It also lowers protection
+     * against a stolen session cookie used from another network. Any other value outside 2 to 4, including
+     * `'0'`, `false` or `null`, throws, so a typo never turns the check off.
      *
      * @var integer
      */
@@ -456,17 +462,19 @@ abstract class Session{
      */
     protected function requestIsHijackingAttempt(): bool
     {
-        if($this->proxyAwareIpDetection){
-            $ipAddress = $this->getIpAddressProxyAware();
-        }else{
-            $ipAddress = $this->getIpAddressNoProxies();
+        $checkIp = $this->ipOctetsToCheck !== 0;
+        if ($checkIp && (!is_int($this->ipOctetsToCheck) || $this->ipOctetsToCheck < 2 || $this->ipOctetsToCheck > 4)) {
+            throw new SessionAdminException("Ip octets to check must be 0 (no IP check) or in the 2 to 4 range");
+        }
+
+        $ipPrefix = '';
+        if ($checkIp) {
+            $ipAddress = $this->proxyAwareIpDetection
+                ? $this->getIpAddressProxyAware()
+                : $this->getIpAddressNoProxies();
+            $ipPrefix = $this->getIpPrefix($ipAddress, $this->ipOctetsToCheck);
         }
         $userAgent = $this->getUserAgent();
-
-        if ($this->ipOctetsToCheck < 2 || $this->ipOctetsToCheck > 4) {
-            throw new SessionAdminException("Ip octets to check must be in the 2 to 4 range");
-        }
-        $ipPrefix = $this->getIpPrefix($ipAddress, $this->ipOctetsToCheck);
 
         if (!isset($_SESSION['sessionadmin']['ipPrefix'], $_SESSION['sessionadmin']['userAgent'])) {
             $_SESSION['sessionadmin']['ipPrefix'] = $ipPrefix;
@@ -474,7 +482,7 @@ abstract class Session{
             return false;
         }
 
-        if ($_SESSION['sessionadmin']['ipPrefix'] !== $ipPrefix) {
+        if ($checkIp && $_SESSION['sessionadmin']['ipPrefix'] !== $ipPrefix) {
             return true;
         }
 
@@ -537,22 +545,30 @@ abstract class Session{
     }
 
     /**
-     * Obtains the first 2, 3 or 4 octets from the ip according to ipOctetsToCheck
+     * Obtains the first 2, 3 or 4 octets (16-bit groups for IPv6) of the IP according to ipOctetsToCheck.
+     *
+     * IPv6 is read from its binary form, so the prefix does not depend on how the address is written (`::`,
+     * leading zeros, upper case). An IPv4-mapped address (`::ffff:a.b.c.d`, what a dual-stack socket reports
+     * for an IPv4 client) is treated as the IPv4 address it carries.
      *
      * @param string $ip
      * @param integer $parts
-     * @return string
+     * @return string the prefix, or the input unchanged when it is not an IP address
      */
     protected function getIpPrefix(string $ip, int $parts = 2): string
     {
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+            $binary = inet_pton($ip);
+            if (!str_starts_with($binary, str_repeat("\0", 10) . "\xff\xff")) {
+                $groups = \array_slice(array_values(unpack('n8', $binary)), 0, $parts);
+                return implode(':', array_map('dechex', $groups));
+            }
+            $ip = inet_ntop(substr($binary, 12));
+        }
+
         if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
             $chunks = explode('.', $ip);
             return implode('.', \array_slice($chunks, 0, $parts));
-        }
-
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
-            $chunks = explode(':', $ip);
-            return implode(':', \array_slice($chunks, 0, $parts));
         }
 
         return $ip;
