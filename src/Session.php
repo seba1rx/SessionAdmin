@@ -686,6 +686,35 @@ abstract class Session{
     }
 
     /**
+     * Makes the web server send exactly the Set-Cookie headers PHP has queued.
+     *
+     * When the session id changes within a request (session_regenerate_id(), a second
+     * session_start()), PHP drops the previous session cookie from its own header list but,
+     * under Apache's mod_php, not from the server's table: the browser then receives the
+     * replaced id too, even though headers_list() shows a single cookie. Removing the header
+     * and queueing the list again aligns both. Cookies set by the app are kept, in order.
+     * Extension point: call it after opening or rotating a session by yourself.
+     *
+     * @return void
+     */
+    protected function syncSessionCookies(): void
+    {
+        if (headers_sent()) {
+            return;
+        }
+
+        $queued = array_filter(headers_list(), fn (string $h): bool => stripos($h, 'Set-Cookie:') === 0);
+        if ($queued === []) {
+            return;
+        }
+
+        header_remove('Set-Cookie');
+        foreach ($queued as $header) {
+            header($header, false);
+        }
+    }
+
+    /**
      * Gives the active session a new id and leaves a tombstone under the old one.
      *
      * Used on login: the id the visitor had before authenticating must not stay valid. The data

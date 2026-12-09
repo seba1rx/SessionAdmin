@@ -230,6 +230,36 @@ class SessionCookieTest extends TestCase
         $this->assertSame([], $admin->emitted);
     }
 
+    // ── Server header table (mod_php) ───────────────────────────────────────
+
+    /**
+     * Neither the CLI nor `php -S` show the stale cookie of mod_php, so this pins the calls
+     * that remove it: one after booting the session and one after login.
+     */
+    public function testBootAndLoginResyncTheServerCookieHeaders(): void
+    {
+        $admin = new class extends SessionTestable {
+            public int $syncs = 0;
+
+            public function __construct()
+            {
+                $this->sessionName     = 'COOKIETEST';
+                $this->sessionLifetime = 1800;
+            }
+
+            protected function syncSessionCookies(): void
+            {
+                $this->syncs++;
+            }
+        };
+
+        $admin->activateSession();
+        $this->assertSame(1, $admin->syncs);
+
+        $admin->createUserSession(7);
+        $this->assertSame(2, $admin->syncs);
+    }
+
     // ── setCookie() wrapper ─────────────────────────────────────────────────
 
     public function testSetCookieAcceptsOptionsArray(): void

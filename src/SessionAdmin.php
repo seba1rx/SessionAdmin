@@ -122,6 +122,8 @@ abstract class SessionAdmin extends Session implements SessionInterface
             $this->configureGuestSession();
         }
 
+        $this->syncSessionCookies(); // before the URL check, which may redirect and exit
+
         $_SESSION['sessionadmin']['appType'] = $this->appIsSpa ? 'SPA' : 'MPA';
 
         if (!isset($_SESSION['sessionadmin']['uniqueId'])) {
@@ -170,6 +172,7 @@ abstract class SessionAdmin extends Session implements SessionInterface
 
         $this->setSessionTime();
         $this->setSessionTimeStamps();
+        $this->syncSessionCookies();
     }
 
     /**

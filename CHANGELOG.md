@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.0.6
+
+### Fixed
+
+- **Under Apache (mod_php) the browser also received the replaced session ids.** When the id changes within a request (login, logout, rotation), PHP removes the previous cookie from its header list but not from the server's table, so login answered with two `Set-Cookie` and logout with three. The last one was the good one, so sessions worked, but ids already replaced went over the wire. `headers_list()` and `php -S` do not show it.
+
+### Added
+
+- Protected method `syncSessionCookies()`, called by `activateSession()` and `createUserSession()`. Subclasses must not declare a member with this name unless they intend to override it.
+
 ## 3.0.5
 
 ### Security
